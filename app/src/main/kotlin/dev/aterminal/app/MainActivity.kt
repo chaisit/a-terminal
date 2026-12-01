@@ -42,6 +42,7 @@ import dev.aterminal.core.BackendError
 import dev.aterminal.core.CloseReason
 import dev.aterminal.core.Command
 import dev.aterminal.core.CommandCodec
+import dev.aterminal.core.DottedCircle
 import dev.aterminal.core.ImeAutocomplete
 import dev.aterminal.core.ImeSuggestions
 import dev.aterminal.core.KeyPresets
@@ -3115,6 +3116,13 @@ class MainActivity : ComponentActivity() {
             val src = (source ?: ImeAutocomplete.SRC_IME).let {
                 if (it == ImeAutocomplete.SRC_IME || it == ImeAutocomplete.SRC_BAR || it == ImeAutocomplete.SRC_PASTE) it else "other"
             }
+            // hw-backlog/15: Gboard แทรก ◌ (U+25CC) เข้า text เมื่อขึ้นต้นด้วย combining mark — ฝั่ง webview
+            // Chromium ถือ IC เอง (ImeGateWebView ไม่ครอบ) ◌ จึงไหลผ่าน DOM มาถึง funnel นี้; choke point
+            // ก่อน controller.write = ตรงนี้. strip เฉพาะ src=ime: paste คือคลิปบอร์ดของ user ห้ามแตะ,
+            // bar/other ไม่ใช่ข้อความคีย์บอร์ด (fail-soft: ห้ามกลืน bytes ที่ไม่ได้มาจาก IME)
+            // block audit ข้างล่างจงใจใช้ `text` ดิบ — ◌ เป็นหลักฐานว่า IME ไม่เคารพ flag (hw-backlog/09/10)
+            val ime = if (src == ImeAutocomplete.SRC_IME) DottedCircle.strip(text) else text
+            if (ime.length != text.length) imeLog("imeSug dotted-circle n=${text.length - ime.length} src=$src")
             if (!funnelProven) { // หลักฐานว่า bridge ฝั่ง webview มีชีวิต (แยก "IME ไม่ดื้อ" จาก "เราไม่ได้ยิน")
                 funnelProven = true
                 imeLog("imeSug webview funnel alive (first write len=${text.length} src=$src)")
@@ -3140,7 +3148,7 @@ class MainActivity : ComponentActivity() {
             // round 21: transform ก่อน write = Gboard ใต้ CTRL/⇧ ให้ผลเหมือน bar (tmux/05: pending ครอบชั้นนอก)
             // review fix: ก้อน src=paste (Aterm.paste ติดป้าย) = block input → disarm ทิ้ง prefix เสมอ
             // (JS round-trip แล่นหลัง disarm ที่ pasteNow แล้ว — กันเค้าวาง pending *ระหว่าง* แล่น: ESC[200~ ห้ามโดน prepend)
-            val m = mods.transform(text)
+            val m = mods.transform(ime)
             val r = if (src == ImeAutocomplete.SRC_PASTE) { tmuxPrefix.disarm(); m } else tmuxPrefix.transform(m)
             lruTouch(session()); session().controller.write(r)
         }
@@ -3163,9 +3171,12 @@ class MainActivity : ComponentActivity() {
         // แล้ว latch ยังโดนกินอีก (วัดจริงบน emulator 2026-11-04)
         fun onFlush(text: String) {
             if (text.isEmpty()) return
+            // hw-backlog/15: preedit ค้างฝั่ง JS = typed text เสมอ (◌ นำได้เหมือน onInput src=ime) — strip no-gate
+            val t = DottedCircle.strip(text)
+            if (t.length != text.length) imeLog("imeSug dotted-circle n=${text.length - t.length} src=flush")
             // tmux/05 (review fix): flush = ตัวอักษรที่ user พิมพ์จริง (preedit ค้างก่อน modifier กด)
             // = funnel หนึ่งตาม Q3 → pending ต้องครอบ (single-char flush = command key) — mods ยังข้ามตาม round 21
-            lruTouch(session()); session().controller.write(tmuxPrefix.transform(text))
+            lruTouch(session()); session().controller.write(tmuxPrefix.transform(t))
         }
 
         @JavascriptInterface

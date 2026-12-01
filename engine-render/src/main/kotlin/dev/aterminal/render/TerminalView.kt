@@ -29,6 +29,7 @@ import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import dev.aterminal.core.ActionTarget
 import dev.aterminal.core.Command
+import dev.aterminal.core.DottedCircle
 import dev.aterminal.core.ImeAutocomplete
 import dev.aterminal.core.NativeKeymap
 import dev.aterminal.core.ResolvedEntry
@@ -899,6 +900,13 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
             // เพราะ imeTrace ถูก gate ด้วย preeditEnabled อยู่แล้ว (traceLen ก็ไม่มี side effect)
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
                 imeTrace("ic commitText len=${traceLen(text)}")
+                // hw-backlog/15: Gboard สอด ◌ (U+25CC) ใน text เมื่อ composition ขึ้นต้นด้วย combining mark
+                // (byte-level k6/k7) — strip ก่อนเข้า bookkeeping: ◌ ห้ามถึง PTY ผ่าน path ปกติ (command พัง
+                // แบบเงียบ) และ rawSentText/lastFinished/delta ต้อง ≡ สิ่งที่ PTY ได้รับจริง
+                // rollback (preeditEnabled=false) = snapshot byte-for-byte (ImeSuggestionGuardTest lock ทั้งก้อน,
+                // รวม text.toString() ดิบ) → ◌ เล็ดได้เฉพาะ emergency escape นี้เท่านั้น = by design
+                val t = DottedCircle.strip(text.toString())
+                if (t.length != text.length) imeTrace("dotted-circle n=${text.length - t.length}")
                 if (!preeditEnabled) { // path เดิม byte-for-byte (emergency rollback) = ไม่มี preedit ให้วัด
                     if (imeStrict) onImeAutocomplete?.invoke(ImeAutocomplete.Kind.BURST, text.toString())
                     feedText(text.toString()); return true
@@ -910,7 +918,7 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 // Gboard ตั้งใจให้ *แก้ทับ* คำที่เพิ่ง finish (Honor oracle: append = คำซ้ำใน buffer)
                 // → feed delta เทียบ lastFinished (delta = DEL retreat ใน line editor ≡ replace) แล้วปิด window
                 if (!composingWasOpen && preeditEnabled) {
-                    preEdit.correctionCommit(text.toString())?.let { delta ->
+                    preEdit.correctionCommit(t)?.let { delta ->
                         rawSentText = ""
                         imeTrace("commit replace len=${traceLen(text)} del=${delta.del}")
                         danceFeed = true
@@ -921,7 +929,7 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
                         invalidate(); return true
                     }
                 }
-                val rest = stripWrittenPrefix(text.toString())
+                val rest = stripWrittenPrefix(t)
                 if (imeStrict && !composingWasOpen) {
                     // rest = ตัวอักษรที่ *เราไม่เคยส่ง* และไม่มี composition กำกับ = IME เติมให้
                     onImeAutocomplete?.invoke(ImeAutocomplete.Kind.BURST, rest)
@@ -940,12 +948,16 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
             }
             override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
                 imeTrace("ic setComposingText len=${traceLen(text)}")
+                // hw-backlog/15: ◌ เข้ามาทาง composing ได้เช่นกัน (finish/preempt/flush-raw จะ feed ข้อความนี้)
+                // — strip ที่นี่ก่อน จึงเข้า preedit/rawSentText (นับ ≡ PTY, ดู commitText ประกอบด้วย)
+                val t = DottedCircle.strip(text.toString())
+                if (t.length != text.length) imeTrace("dotted-circle n=${text.length - t.length}")
                 // HW 11-05: password mode ที่ IME เคารพจะไม่มี composing region เลย — มี = ไม่เชื่อ flag
                 // นับครั้งเดียวต่อ region (ไม่ใช่ต่อ update ที่คำยาวขึ้น) = preEdit ยังไม่ active;
                 // path rollback (preeditEnabled=false) ไม่มี preedit ให้อ้าง → วัดด้วย BURST อย่างเดียว
                 // F-2 (ticket 12): correction window เปิด = Gboard กำลัง *แก้คำเดิม* ไม่ใช่ suggestion ใหม่ — ห้ามสะสม strike
                 if (imeStrict && preeditEnabled && !preEdit.active && !preEdit.correctionOpen) {
-                    onImeAutocomplete?.invoke(ImeAutocomplete.Kind.COMPOSITION, text.toString())
+                    onImeAutocomplete?.invoke(ImeAutocomplete.Kind.COMPOSITION, t)
                 }
                 // round 21: keys-bar modifier กำลัง active = shortcut, ไม่ใช่ composition — Gboard send
                 // letters ผ่าน setComposingText (วัดจริง ATermMods) ถ้าเก็บเข้า preedit = key แรก "หาย"
@@ -953,7 +965,6 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 if (preeditEnabled && preemptComposition()) {
                     val wasOpen = preEdit.active // hw-backlog/10: silent path 4 — region ค้างถูก clear = transition ต้องมีบรรทัด
                     preEdit.clear()
-                    val t = text.toString()
                     if (t.isEmpty()) {
                         rawSentText = ""
                         if (wasOpen) imeTrace("preedit close preempt")
@@ -974,14 +985,14 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
                     }
                     invalidate(); return true
                 }
-                if (!preeditEnabled) { if (text.isNotEmpty()) feedText(text.toString()); return true }
+                if (!preeditEnabled) { if (text.isNotEmpty()) feedText(text.toString()); return true } // snapshot (ดู rollback commitText)
                 // F-2 (ticket 12): composing update ขณะ correction window เปิด = Gboard แก้คำที่เพิ่ง flush —
                 // ส่ง delta เทียบ lastFinished (DEL retreat + หาง) และคง window เปิดไว้ให้ step ถัดไป;
                 // bytes อยู่ PTY แล้วทั้งก้อน ≡ raw-flush (rawSentText = ทั้งคำ, preedit ไม่มีหาง —
                 // update/commit ถัดไปจะผ่าน delta เดียวกันนี้เอง เพราะ window ยังเปิด region ก็ยังว่าง)
-                preEdit.correctionCompose(text.toString())?.let { delta ->
+                preEdit.correctionCompose(t)?.let { delta ->
                     imeTrace("compose replace len=${traceLen(text)} del=${delta.del}")
-                    rawSentText = text.toString()
+                    rawSentText = t
                     danceFeed = true
                     try {
                         if (delta.del > 0) feedBytes(ByteArray(delta.del) { 0x7f.toByte() })
@@ -992,11 +1003,11 @@ class TerminalView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 // T5: เก็บไว้ underline ที่ cursor — ไม่ feed (≡ xterm hold; path เดิม = intermediate bytes รั่ว)
                 // เก็บเฉพาะหางที่ *ยังไม่* ถูก raw-write (finish/commit จะ feed จาก preedit — ห้ามซ้ำส่วนที่ส่งแล้ว)
                 val wasActive = preEdit.active // hw-backlog/10: track transition ของ region จริง (COMPOSITION line ≠ "region ฝั่งเราเปิด" — preempt ก่อน = ไม่เปิด)
-                if (rawSentText.isNotEmpty() && text.startsWith(rawSentText)) {
-                    preEdit.setComposing(text.toString().substring(rawSentText.length))
+                if (rawSentText.isNotEmpty() && t.startsWith(rawSentText)) {
+                    preEdit.setComposing(t.substring(rawSentText.length))
                 } else {
                     rawSentText = ""
-                    preEdit.setComposing(text.toString())
+                    preEdit.setComposing(t)
                 }
                 if (!wasActive && preEdit.active) imeTrace("preedit open")
                 else if (wasActive && !preEdit.active) imeTrace("preedit close update") // update ≡ rawSentText ทั้งคำ = region ยุบตัวเอง

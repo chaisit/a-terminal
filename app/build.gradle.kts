@@ -55,8 +55,8 @@ android {
         // follows "finish composing" closed the correction window it had just opened, so a retract
         // arriving right after a finished word fell through to a single backspace and the corrected
         // word was appended instead of replacing it; the flush now counts as part of the dance
-        versionCode = 38
-        versionName = "0.5.19"
+        versionCode = 39
+        versionName = "0.5.20"
     }
 
     signingConfigs {

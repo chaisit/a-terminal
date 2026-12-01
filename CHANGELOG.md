@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.20
+
+### Thai typing
+
+- **A stray dotted circle (◌) no longer sneaks into the shell when you start a Thai word with a
+  combining mark.** Gboard prefixes a display-help character (U+25CC) when a composition begins with
+  a vowel or tone mark above or below the line — and that helper used to be forwarded to the shell
+  ahead of the visible text. On screen the word looked right, but the bytes the shell received began
+  with the invisible helper, so the first command of a line failed with no message. The helper is now
+  removed from keyboard input before it reaches the shell, in both renderers and at every position in
+  the text; paste from the clipboard is never modified. Verified on the device that reproduced it: the
+  shell receives exactly the intended bytes and a line starting with a combining mark runs.
+
+
 ## 0.5.19
 
 One fix, on top of 0.5.18: its Thai correction fix missed one case, and the duplicated word came
